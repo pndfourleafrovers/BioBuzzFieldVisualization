@@ -9,7 +9,7 @@ body{margin:0;background:#16181b;color:#eee;font:15px/1.4 system-ui,sans-serif;d
 .line{position:absolute;background:#fff;opacity:.7;pointer-events:none;display:none}
 #v{top:0;bottom:0;width:1px}#h{left:0;right:0;height:1px}
 #tip{position:absolute;display:none;pointer-events:none;background:#000e;border:1px solid #fff8;border-radius:6px;padding:4px 8px;white-space:nowrap;font:14px ui-monospace,monospace;z-index:2}
-.pin{position:absolute;width:20px;height:20px;margin:-10px;border-radius:50%;background:#0e8;color:#000;font:bold 12px/20px system-ui;text-align:center;pointer-events:none}
+.pin{position:absolute;min-width:20px;height:20px;box-sizing:border-box;padding:0 5px;margin:0;transform:translate(-50%,-50%);white-space:nowrap;border-radius:10px;background:#0e8;color:#000;font:bold 12px/20px system-ui;text-align:center;pointer-events:none}
 #origin{position:absolute;left:50%;bottom:0;width:12px;height:12px;margin:0 -6px -6px;border-radius:50%;background:#0ef;pointer-events:none}
 aside{width:300px;max-width:100%}
 h1{font-size:19px;margin:0 0 8px}
@@ -310,7 +310,8 @@ function path(){
   if(!showPath)return;
   if(pins.length<2){msg.textContent='Add at least two points to see a path.';return}
   const withBot=showBot&&botL>0&&botW>0,xy=q=>(q[0]/W*1000).toFixed(1)+','+(q[1]/W*1000).toFixed(1),problems=[];
-  let shade='',lines='';
+  let shade='',lines='',top='',topShade='';
+  const leg=present&&sel?pins.indexOf(sel)-1:-1;
   for(let i=0;i<pins.length-1;i++){
     const p=pos(pins[i]),q=pos(pins[i+1]),h=pins[i].h,dh=turn(pins[i+1].h-h);
     const n=Math.max(1,Math.ceil(Math.hypot(q.u-p.u,q.v-p.v)*W/25),Math.ceil(Math.abs(dh)/3));
@@ -324,10 +325,12 @@ function path(){
     const bad=wall||barrier,color=bad?'#f33':'#0ef';
     if(bad)problems.push((i+1)+' to '+(i+2)+' ('+[wall&&'wall',barrier&&'barrier'].filter(Boolean).join(' and ')+')');
     // One path per leg, so overlapping outlines shade evenly.
-    if(polys)shade+='<path d="'+polys+'" fill="'+color+'" opacity=".22"/>';
-    lines+='<line x1="'+p.u*1000+'" y1="'+p.v*1000+'" x2="'+q.u*1000+'" y2="'+q.v*1000+'" stroke="'+color+'" stroke-width="3" vector-effect="non-scaling-stroke"/>';
+    const now=i===leg,dim=leg>=0&&!now;
+    const sh=polys?'<path d="'+polys+'" fill="'+color+'" opacity="'+(dim?.05:.22)+'"/>':'';
+    const ln='<line x1="'+p.u*1000+'" y1="'+p.v*1000+'" x2="'+q.u*1000+'" y2="'+q.v*1000+'" stroke="'+color+'" stroke-width="'+(now?7:3)+'" opacity="'+(dim?.25:1)+'" vector-effect="non-scaling-stroke"/>';
+    if(now){topShade+=sh;top+=ln}else{shade+=sh;lines+=ln}
   }
-  svg.innerHTML=shade+lines;
+  svg.innerHTML=shade+topShade+lines+top;
   msg.textContent=problems.length?'Clips: '+problems.join(', '):'';
 }
 function aim(){
@@ -406,11 +409,26 @@ function show(p){
   $('read').innerHTML='X: '+c.x+' '+unit+'<br>Y: '+c.y+' '+unit;
   last=p;bot();aim();
 }
+// Points within 40 mm of each other share one marker, e.g. "2,5,7".
+function pinGroups(){
+  const groups=[];
+  pins.forEach((p,i)=>{
+    const c=mm(pos(p));
+    for(const g of groups){const o=mm(pos(pins[g[0]]));if(Math.hypot(c.x-o.x,c.y-o.y)<40){g.push(i);return}}
+    groups.push([i]);
+  });
+  return groups;
+}
 function draw(){
+  const groups=pinGroups();
   f.querySelectorAll('.pin').forEach(n=>n.remove());$('list').innerHTML='';
   pins.forEach((p,i)=>{
-    const q=pos(p),d=document.createElement('div');d.className='pin'+(p===sel?' sel':'');d.textContent=i+1;d.dataset.i=i;
-    d.style.left=q.u*100+'%';d.style.top=q.v*100+'%';f.insertBefore(d,$('tip'));
+    const q=pos(p),gr=groups.find(g=>g[0]===i);
+    if(gr){
+      const d=document.createElement('div');d.className='pin'+(gr.some(k=>pins[k]===sel)?' sel':'');
+      d.textContent=gr.map(k=>k+1).join(',');d.dataset.g=gr.join(',');
+      d.style.left=q.u*100+'%';d.style.top=q.v*100+'%';f.insertBefore(d,$('tip'));
+    }
     const c=coords(q),li=document.createElement('li');
     const btn=(text,label,fn,off)=>{
       const x=document.createElement('button');x.type='button';x.textContent=text;x.title=label;x.disabled=!!off;
@@ -487,7 +505,13 @@ f.addEventListener('click',e=>{
     goalInputs();setPlacing(null);return;
   }
   const hit=e.target.closest('.pin');
-  if(hit&&e.detail<2){added=false;const p=pins[hit.dataset.i];sel=p===sel?null:p;if(sel)useHeading(p);draw();show(pos(p));return}
+  if(hit&&e.detail<2){
+    added=false;
+    // Tapping a shared marker steps through its points, then deselects.
+    const idx=hit.dataset.g.split(',').map(Number),cur=idx.findIndex(k=>pins[k]===sel),n=cur<0?idx[0]:idx[cur+1];
+    const p=n===undefined?null:pins[n];
+    sel=p;if(p)useHeading(p);draw();show(pos(p||pins[idx[0]]));return;
+  }
   if(showBot&&$('lock').checked&&e.detail>1){
     if(e.detail===2){if(added){pins.pop();sel=null;draw();added=false}held=!held;freed=!held}
     return;
@@ -722,7 +746,9 @@ function status(){path();$('pclip').textContent=$('pathmsg').textContent}
 function tapPoint(e){
   const r=f.getBoundingClientRect();let best=null,near=36;
   pins.forEach(p=>{const q=pos(p),d=Math.hypot(e.clientX-r.left-q.u*r.width,e.clientY-r.top-q.v*r.height);if(d<=near){near=d;best=p}});
-  if(best)pick(best);
+  if(!best)return;
+  const g=pinGroups().find(g=>g.some(k=>pins[k]===best)),cur=g.findIndex(k=>pins[k]===sel);
+  pick(pins[g[cur<0?0:(cur+1)%g.length]]);
 }
 function leave(){
   if(!present)return;
